@@ -9,10 +9,7 @@ WARN     ?= -Wall -Wextra -Wshadow -Wpedantic -Wstrict-prototypes -Wmissing-prot
 OPT      ?= -O2
 CFLAGS   += $(CSTD) $(WARN) $(OPT) -Iinclude
 
-# Sprint 1 only ships the ChaCha20 core + tests. Sprint 2 adds Poly1305,
-# AEAD, CLI, and the timing harness (and grows this Makefile).
-
-CORE_SRC := src/chacha20.c
+CORE_SRC := src/chacha20.c src/poly1305.c src/aead.c
 OBJ      := $(CORE_SRC:.c=.o)
 
 .PHONY: all test clean

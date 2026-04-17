@@ -1,0 +1,17 @@
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.exe
+ctcrypt
+tests/test_chacha20
+tests/test_poly1305
+tests/test_aead
+tests/timing
+bench/*.csv
+.vscode/
+.idea/
+*.swp
+.DS_Store
+build/

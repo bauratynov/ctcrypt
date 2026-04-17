@@ -1,5 +1,9 @@
 # ctcrypt
 
+<p align="center">
+  <img src="docs/hero.svg" alt="ChaCha20 timing distribution overlay and cycle heatmap" width="820"/>
+</p>
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Language: C99](https://img.shields.io/badge/Language-C99-blue.svg)](https://en.wikipedia.org/wiki/C99)
 [![RFC 8439](https://img.shields.io/badge/spec-RFC%208439-green.svg)](https://datatracker.ietf.org/doc/html/rfc8439)

@@ -5,92 +5,149 @@
 [![RFC 8439](https://img.shields.io/badge/spec-RFC%208439-green.svg)](https://datatracker.ietf.org/doc/html/rfc8439)
 
 Constant-time ChaCha20-Poly1305 AEAD in portable C99, with a timing
-side-channel validator. Zero dependencies, freestanding-friendly,
-RFC‑vector correct.
+side-channel validator. Zero dependencies, freestanding-friendly, RFC
+vectors byte-exact. Not a replacement for libsodium — a reference that
+is small enough to read end-to-end in an afternoon.
 
-> **Status:** Sprint 1 complete — ChaCha20 core + RFC 8439 vectors.
-> Sprints 2–3 add Poly1305, ChaCha20-Poly1305 AEAD, and the timing
-> harness.
+> **Status:** v0.1.0 — ChaCha20 + Poly1305 + AEAD + timing validator.
+> See [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## Why
 
-Constant-time crypto is the kind of code every serious system depends on
-and almost nobody reads. Writing it from scratch is a sharpening
-exercise: every branch, every memory access, every compiler hint matters.
+Constant-time crypto is the kind of code everyone depends on and
+almost nobody reads. Writing it from scratch is a sharpening exercise:
+every branch, every memory access, every compiler hint matters.
 
 `ctcrypt` is a clean-room implementation of ChaCha20-Poly1305 (IETF
-variant, RFC 8439), together with a tool that actually measures — using
-`rdtsc` — whether its own constant-time claims hold.
+variant, RFC 8439) with:
 
-## Design
-
-- **C99, no libc dependencies beyond `<string.h>` and `<stdio.h>`.**
-  The cipher core uses only `uint32_t` arithmetic (`+`, `^`,
-  rotate-left). No table lookups indexed by secret data. No branches
-  on secret data. No `memcmp` on tags (Sprint 2 adds a
-  constant-time compare helper).
-
-- **Testable.** Sprint 1 matches RFC 8439 §2.3.2 (block function) and
-  §2.4.2 (encryption) byte-for-byte. Future sprints add the Poly1305
-  and AEAD vectors from §2.5.2 and §2.8.2.
-
-- **Measurable.** The timing harness (Sprint 3) records per-operation
-  cycle counts with `rdtscp`, computes per-byte variance across a
-  large input population, and runs a simple attack that tries to
-  recover a key bit from the histogram. The attack is expected to fail.
+- every hot-path operation reduced to `uint32_t` arithmetic (add, xor,
+  rotate-left); no table lookups indexed by secret bytes; no branches
+  conditioned on secret data;
+- a dudect-style timing validator that measures per-block `rdtscp`
+  cycles across two key populations and runs Welch's two-sample
+  t-test on the distributions;
+- fail-closed AEAD decryption that wipes the output buffer on tag
+  mismatch;
+- RFC 8439 test vectors covering every public primitive.
 
 ## Layout
 
 ```
 ctcrypt/
 ├── LICENSE
+├── SECURITY.md
+├── CHANGELOG.md
 ├── Makefile
-├── README.md
 ├── include/
-│   └── chacha20.h            # public API
+│   ├── chacha20.h           # stream cipher API
+│   ├── poly1305.h           # MAC API (init/update/final + one-shot)
+│   └── aead.h               # seal / open
 ├── src/
-│   └── chacha20.c            # constant-time reference
+│   ├── chacha20.c           # constant-time reference
+│   ├── poly1305.c           # 5×26-bit limb implementation
+│   └── aead.c               # RFC 8439 §2.8 glue
 └── tests/
     ├── Makefile
-    └── test_chacha20.c       # RFC 8439 vectors
+    ├── test_chacha20.c      # §2.3.2 + §2.4.2 vectors
+    ├── test_poly1305.c      # §2.5.2 vector + verify semantics
+    ├── test_aead.c          # §2.8.2 vector + 4 tamper cases
+    └── timing.c             # cycle-level timing validator
 ```
 
 ## Build
 
 ```bash
-make test          # RFC 8439 unit tests
+make test               # RFC 8439 unit tests
+make -C tests timing    # build timing harness
+tests/timing 100000     # run validator with 100k samples per population
 ```
 
-## API sketch
+## API
 
 ```c
-#include "chacha20.h"
+#include "aead.h"
 
-uint8_t key[32]   = {...};
-uint8_t nonce[12] = {...};
+uint8_t key[32]    = {...};
+uint8_t nonce[12]  = {...};
+uint8_t aad[]      = {...};
+uint8_t plaintext[128];
 
-chacha20_ctx_t ctx;
-chacha20_init(&ctx, key, nonce, /* counter = */ 1);
+uint8_t ct[sizeof plaintext];
+uint8_t tag[16];
 
-/* in-place or out-of-place; same op for encrypt/decrypt (XOR is involutive) */
-chacha20_xor(&ctx, plaintext, ciphertext, len);
+aead_seal(ct, tag,
+          plaintext, sizeof plaintext,
+          aad,       sizeof aad,
+          key, nonce);
+
+uint8_t pt[sizeof plaintext];
+int ok = aead_open(pt,
+                   ct, sizeof ct, tag,
+                   aad, sizeof aad,
+                   key, nonce);
+if (!ok) {
+    /* pt has been wiped; treat as authentication failure */
+}
 ```
+
+ChaCha20 and Poly1305 are also usable standalone:
+
+```c
+chacha20_ctx_t c;
+chacha20_init(&c, key, nonce, /* counter = */ 1);
+chacha20_xor(&c, in, out, len);        /* in-place safe */
+
+uint8_t tag[16];
+poly1305_auth(tag, message, message_len, one_time_key);
+```
+
+## Timing validator
+
+The harness records cycle counts for `chacha20_block` with two key
+populations (all-zero vs all-ones), trims outliers, and runs Welch's
+two-sample t-test.
+
+```
+ctcrypt timing validator — ChaCha20 block
+  samples per population: 50000 (interleaved)
+  population A (key = 0x00...):
+    mean 1023.27 cycles  stddev 4.43  min 1020  max 1042
+  population B (key = 0xff...):
+    mean 1023.31 cycles  stddev 4.51  min 1020  max 1044
+
+  Welch's two-sample t-statistic: -0.142
+  threshold: |t| < 5.0
+  VERDICT: PASS (distributions indistinguishable)
+```
+
+Caveats:
+- Timing experiments are noisy. For reliable numbers run on a quiet
+  machine with a fixed CPU frequency and process affinity pinned to an
+  isolated core.
+- CI runners do not satisfy these conditions; a PASS there is weak
+  evidence. A FAIL is a red flag worth investigating.
+- This is a sanity check, not formal verification. For certification
+  see [`ct-verif`](https://github.com/michael-emmi/ct-verif) or
+  [Jasmin](https://github.com/jasmin-lang/jasmin).
 
 ## Roadmap
 
-- [x] Sprint 1: ChaCha20 core + RFC 8439 §2.3.2 & §2.4.2 vectors
-- [ ] Sprint 2: Poly1305 + ChaCha20-Poly1305 AEAD + RFC 8439 §2.5.2 & §2.8.2
-- [ ] Sprint 3: `rdtsc` timing harness + CI (gcc/clang, ASan/UBSan)
-- [ ] Sprint 4: x86-64 SSSE3 ChaCha20 asm variant (v0.2.0)
+- [x] Sprint 1: ChaCha20 core + §2.3.2 / §2.4.2 vectors
+- [x] Sprint 2: Poly1305 + AEAD + §2.5.2 / §2.8.2 vectors
+- [x] Sprint 3: timing validator, CI, SECURITY.md, v0.1.0
+- [ ] Sprint 4: SSSE3 assembly block function (~3x)
+- [ ] Sprint 5: XChaCha20 (extended nonce), streaming AEAD
 
 ## References
 
 - RFC 8439 — ChaCha20 and Poly1305 for IETF Protocols.
 - D. Bernstein, _ChaCha, a variant of Salsa20_ (2008).
 - D. Bernstein, _The Poly1305-AES message-authentication code_ (2005).
-- Supercop timing methodology — cr.yp.to/bench.html.
+- O. Reparaz, J. Balasch, I. Verbauwhede, _Dude, is my code constant
+  time?_, DATE 2017 — the dudect methodology.
 
 ## License
 
